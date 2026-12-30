@@ -63,25 +63,38 @@ pub struct SurfacePool {
     pub dev: Arc<Device>,
     pub width: u32,
     pub height: u32,
+    /// FOURCC_NV12 or FOURCC_P010.
+    pub fourcc: u32,
     ids: Vec<VaSurfaceId>,
     free: Mutex<Vec<VaSurfaceId>>,
 }
 
 impl SurfacePool {
-    pub fn new(dev: &Arc<Device>, width: u32, height: u32, count: usize) -> Result<Arc<Self>> {
+    pub fn new(
+        dev: &Arc<Device>,
+        width: u32,
+        height: u32,
+        count: usize,
+        fourcc: u32,
+    ) -> Result<Arc<Self>> {
         let mut ids = vec![0 as VaSurfaceId; count];
         let mut format = SurfaceAttrib {
             kind: SURFACE_ATTRIB_PIXEL_FORMAT,
             flags: 2,
             value: GenericValue {
                 kind: GENERIC_INTEGER,
-                value: u64::from(FOURCC_NV12),
+                value: u64::from(fourcc),
             },
+        };
+        let rt_format = if fourcc == FOURCC_P010 {
+            super::caps::RT_YUV420_10
+        } else {
+            super::caps::RT_YUV420
         };
         let status = unsafe {
             (dev.va.create_surfaces)(
                 dev.display,
-                1,
+                rt_format,
                 width,
                 height,
                 ids.as_mut_ptr(),
@@ -96,6 +109,7 @@ impl SurfacePool {
             dev: dev.clone(),
             width,
             height,
+            fourcc,
             ids,
             free: Mutex::new(free),
         }))
@@ -306,11 +320,11 @@ pub struct MappedImage<'a> {
     pub data: *mut u8,
 }
 
-pub fn nv12_format() -> ImageFormat {
+pub fn image_format(fourcc: u32) -> ImageFormat {
     ImageFormat {
-        fourcc: FOURCC_NV12,
+        fourcc,
         byte_order: 1,
-        bits_per_pixel: 12,
+        bits_per_pixel: if fourcc == FOURCC_P010 { 24 } else { 12 },
         depth: 0,
         red_mask: 0,
         green_mask: 0,
@@ -321,8 +335,8 @@ pub fn nv12_format() -> ImageFormat {
 }
 
 impl<'a> MappedImage<'a> {
-    pub fn create(dev: &'a Device, width: u32, height: u32) -> Result<Self> {
-        let mut format = nv12_format();
+    pub fn create(dev: &'a Device, width: u32, height: u32, fourcc: u32) -> Result<Self> {
+        let mut format = image_format(fourcc);
         let mut image: Image = unsafe { std::mem::zeroed() };
         let status = unsafe {
             (dev.va.create_image)(

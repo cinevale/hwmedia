@@ -220,7 +220,7 @@ impl H264Encoder {
         let config = Config::new(dev, va_profile, entrypoint, &mut attribs)?;
         let coded_w = align16(cfg.width);
         let coded_h = align16(cfg.height);
-        let pool = SurfacePool::new(dev, coded_w, coded_h, 4)?;
+        let pool = SurfacePool::new(dev, coded_w, coded_h, 4, FOURCC_NV12)?;
         let mut ids = pool.ids();
         let ctx = Context::new(dev, &config, coded_w, coded_h, &mut ids)?;
         let input = pool.take().expect("fresh pool");
@@ -325,7 +325,7 @@ pub fn upload_nv12(
             align16(frame.width) as usize,
             align16(frame.height) as usize,
         );
-        let mut image = MappedImage::create(dev, coded_w as u32, coded_h as u32)?;
+        let mut image = MappedImage::create(dev, coded_w as u32, coded_h as u32, FOURCC_NV12)?;
         let pitch = image.image.pitches[0] as usize;
         let uv_pitch = image.image.pitches[1] as usize;
         let uv_offset = image.image.offsets[1] as usize;

@@ -233,7 +233,7 @@ impl H264Decoder {
         self.ctx = None;
         self.pool = None;
         let count = sps.dpb_frames() as usize + 1 + SPARE_SURFACES;
-        let pool = SurfacePool::new(&self.dev, w, h, count)?;
+        let pool = SurfacePool::new(&self.dev, w, h, count, FOURCC_NV12)?;
         let mut ids = pool.ids();
         let mut ctx = Context::new(&self.dev, &self.config, w, h, &mut ids)?;
         ctx.deadline = self.cfg.sync_timeout.unwrap_or(ctx.deadline);
@@ -854,7 +854,8 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
     {
         let coded_w = surface.pool.width;
         let coded_h = surface.pool.height;
-        let image = MappedImage::create(dev, coded_w, coded_h)?;
+        let fourcc = surface.pool.fourcc;
+        let image = MappedImage::create(dev, coded_w, coded_h, fourcc)?;
         let status = unsafe {
             (dev.va.get_image)(
                 dev.display,
@@ -868,7 +869,12 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
         };
         check(dev, status, "vaGetImage")?;
         let bytes = image.bytes();
-        let (w, h) = (size.0 as usize, size.1 as usize);
+        let (sample, format) = if fourcc == FOURCC_P010 {
+            (2, PixelFormat::P010)
+        } else {
+            (1, PixelFormat::Nv12)
+        };
+        let (w, h) = (size.0 as usize * sample, size.1 as usize);
         let pitch = image.image.pitches[0] as usize;
         let uv_pitch = image.image.pitches[1] as usize;
         let uv_offset = image.image.offsets[1] as usize;
@@ -876,13 +882,13 @@ pub fn read_back(dev: &Arc<Device>, surface: &Arc<Surface>, size: (u32, u32)) ->
         for row in 0..h {
             out.extend_from_slice(&bytes[row * pitch..row * pitch + w]);
         }
-        let chroma_w = w.div_ceil(2) * 2;
+        let chroma_w = size.0.div_ceil(2) as usize * 2 * sample;
         for row in 0..h.div_ceil(2) {
             let start = uv_offset + row * uv_pitch;
             out.extend_from_slice(&bytes[start..start + chroma_w]);
         }
         Ok(FrameData::Cpu {
-            format: PixelFormat::Nv12,
+            format,
             planes: vec![Plane {
                 data: out,
                 stride: w,
