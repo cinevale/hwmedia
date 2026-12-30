@@ -63,29 +63,38 @@ pub struct HevcDecoder {
     dpb_size: usize,
     display: (u32, u32),
     color: ColorSpace,
+    fourcc: u32,
 }
 
 impl HevcDecoder {
     pub fn open(dev: &Arc<Device>, cfg: VideoDecoderConfig) -> Result<Self> {
+        let ten_bit = cfg.profile == Some(2) || cfg.bit_depth > 8;
+        let (want, fourcc, profile, rt) = if ten_bit {
+            let p = super::caps::PROFILE_HEVC_MAIN10;
+            (PixelFormat::P010, FOURCC_P010, p, super::caps::RT_YUV420_10)
+        } else {
+            let p = super::caps::PROFILE_HEVC_MAIN;
+            (PixelFormat::Nv12, FOURCC_NV12, p, super::caps::RT_YUV420)
+        };
         if let OutputPreference::Cpu(format) = cfg.output {
-            if format != PixelFormat::Nv12 {
+            if format != want {
                 return Err(Error::unsupported(
                     Layer::Backend,
-                    "the VA-API decoder gives CPU frames as NV12 only",
+                    format!("the VA-API decoder gives this stream as {want:?}, not {format:?}"),
                 ));
             }
         }
-        if matches!(cfg.profile, Some(p) if p != 1) {
+        if matches!(cfg.profile, Some(p) if p != 1 && p != 2) {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only HEVC Main is decoded through VA-API",
+                "only HEVC Main and Main 10 are decoded through VA-API",
             ));
         }
         let mut attribs = [ConfigAttrib {
             kind: ATTRIB_RT_FORMAT,
-            value: 1,
+            value: rt,
         }];
-        let config = Config::new(dev, super::caps::PROFILE_HEVC_MAIN, 1, &mut attribs)?;
+        let config = Config::new(dev, profile, 1, &mut attribs)?;
         let mut decoder = HevcDecoder {
             dev: dev.clone(),
             config,
@@ -111,6 +120,7 @@ impl HevcDecoder {
             dpb_size: 1,
             display: (0, 0),
             color: ColorSpace::default(),
+            fourcc,
         };
         let sets: Vec<Vec<u8>> = decoder
             .cfg
@@ -217,14 +227,18 @@ impl HevcDecoder {
         if self.active == Some(key) {
             return Ok(());
         }
+        let depth = if self.fourcc == FOURCC_P010 { 10 } else { 8 };
         if sps.chroma_format_idc != 1
-            || sps.bit_depth_luma != 8
-            || sps.bit_depth_chroma != 8
+            || sps.bit_depth_luma != depth
+            || sps.bit_depth_chroma != depth
             || sps.profile_idc > 3
         {
             return Err(Error::unsupported(
                 Layer::Capability,
-                "only 8 bit 4:2:0 HEVC is decoded",
+                format!(
+                    "the decoder was opened for {depth} bit 4:2:0 HEVC, the stream is {} bit with chroma format {}",
+                    sps.bit_depth_luma, sps.chroma_format_idc
+                ),
             ));
         }
         self.bump_all();
@@ -232,7 +246,7 @@ impl HevcDecoder {
         self.ctx = None;
         self.pool = None;
         let count = sps.max_dec_pic_buffering as usize + 1 + SPARE_SURFACES;
-        let pool = SurfacePool::new(&self.dev, sps.width, sps.height, count)?;
+        let pool = SurfacePool::new(&self.dev, sps.width, sps.height, count, self.fourcc)?;
         let mut ids = pool.ids();
         let mut ctx = Context::new(&self.dev, &self.config, sps.width, sps.height, &mut ids)?;
         ctx.deadline = self.cfg.sync_timeout.unwrap_or(ctx.deadline);

@@ -91,7 +91,7 @@ impl Vp9Decoder {
         self.ctx = None;
         self.pool = None;
         let count = 8 + 1 + SPARE_SURFACES;
-        let pool = SurfacePool::new(&self.dev, h.width, h.height, count)?;
+        let pool = SurfacePool::new(&self.dev, h.width, h.height, count, FOURCC_NV12)?;
         let mut ids = pool.ids();
         let mut ctx = Context::new(&self.dev, &self.config, h.width, h.height, &mut ids)?;
         ctx.deadline = self.cfg.sync_timeout.unwrap_or(ctx.deadline);

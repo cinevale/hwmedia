@@ -8,6 +8,9 @@ use hwmedia::{
 
 const STREAM: &[u8] = include_bytes!("fixtures/hevc_b.h265");
 const REFERENCE: &[u8] = include_bytes!("fixtures/hevc_b.nv12");
+/// x265 Main 10, 104x58 (cropped from 104x64), B frames; the reference is FFmpeg's p010le decode.
+const MAIN10: &[u8] = include_bytes!("fixtures/hevc_main10.h265");
+const MAIN10_REFERENCE: &[u8] = include_bytes!("fixtures/hevc_main10.p010");
 
 fn backend() -> Option<VaapiBackend> {
     if std::env::var_os("HWMEDIA_VAAPI_TESTS").is_none() {
@@ -27,11 +30,11 @@ fn backend() -> Option<VaapiBackend> {
     Some(b)
 }
 
-fn access_units() -> Vec<Chunk> {
+fn access_units(stream: &[u8]) -> Vec<Chunk> {
     let mut starts = Vec::new();
     let mut i = 0;
-    while i + 3 <= STREAM.len() {
-        if STREAM[i..i + 3] == [0, 0, 1] {
+    while i + 3 <= stream.len() {
+        if stream[i..i + 3] == [0, 0, 1] {
             starts.push(i);
             i += 3;
         } else {
@@ -43,8 +46,8 @@ fn access_units() -> Vec<Chunk> {
     let mut key = false;
     let mut has_slice = false;
     for (n, &s) in starts.iter().enumerate() {
-        let end = starts.get(n + 1).copied().unwrap_or(STREAM.len());
-        let nal = &STREAM[s + 3..end];
+        let end = starts.get(n + 1).copied().unwrap_or(stream.len());
+        let nal = &stream[s + 3..end];
         let kind = (nal[0] >> 1) & 0x3f;
         let is_slice = kind <= 21;
         let first_slice = is_slice && nal[2] & 0x80 != 0;
@@ -71,15 +74,21 @@ fn access_units() -> Vec<Chunk> {
 }
 
 fn decode(b: &VaapiBackend) -> Vec<VideoFrame> {
-    let mut dec = b
-        .open_video_decoder(VideoDecoderConfig {
+    decode_with(
+        b,
+        STREAM,
+        VideoDecoderConfig {
             codec: Codec::Hevc,
             width: 320,
             height: 240,
             output: OutputPreference::Cpu(PixelFormat::Nv12),
             ..Default::default()
-        })
-        .unwrap();
+        },
+    )
+}
+
+fn decode_with(b: &VaapiBackend, stream: &[u8], config: VideoDecoderConfig) -> Vec<VideoFrame> {
+    let mut dec = b.open_video_decoder(config).unwrap();
     let mut frames = Vec::new();
     let drain = |dec: &mut Box<hwmedia::VideoDecoder>, frames: &mut Vec<VideoFrame>| {
         while let Some(e) = dec.poll() {
@@ -90,7 +99,7 @@ fn decode(b: &VaapiBackend) -> Vec<VideoFrame> {
             }
         }
     };
-    for mut chunk in access_units() {
+    for mut chunk in access_units(stream) {
         loop {
             match dec.submit(chunk) {
                 Ok(()) => break,
@@ -264,4 +273,93 @@ fn hevc_b_frames_match_the_reference_decode() {
             psnr(got, want)
         );
     }
+}
+
+fn main10(output: OutputPreference) -> VideoDecoderConfig {
+    VideoDecoderConfig {
+        codec: Codec::Hevc,
+        width: 104,
+        height: 58,
+        profile: Some(2),
+        bit_depth: 10,
+        output,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn hevc_main10_decodes_to_p010_equal_to_ffmpeg() {
+    let Some(b) = backend() else { return };
+    let frames = decode_with(&b, MAIN10, main10(OutputPreference::Cpu(PixelFormat::P010)));
+    let size = 104 * 58 * 3; // 1.5 samples per pixel, 2 bytes each
+    assert_eq!(frames.len() * size, MAIN10_REFERENCE.len(), "frame count");
+    for (n, f) in frames.iter().enumerate() {
+        assert_eq!((f.width, f.height), (104, 58));
+        let FrameData::Cpu { format, planes } = &f.data else {
+            panic!("cpu frame expected")
+        };
+        assert_eq!(*format, PixelFormat::P010);
+        assert_eq!(planes[0].stride, 104 * 2);
+        let want = &MAIN10_REFERENCE[n * size..(n + 1) * size];
+        let got = &planes[0].data;
+        let differing = got
+            .chunks(2)
+            .zip(want.chunks(2))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            got == want,
+            "frame {n}: {differing} samples differ from FFmpeg's p010le"
+        );
+    }
+}
+
+#[test]
+fn hevc_main10_exports_p010_dmabufs() {
+    let Some(b) = backend() else { return };
+    let frames = decode_with(&b, MAIN10, main10(OutputPreference::Native));
+    assert_eq!(frames.len() * 104 * 58 * 3, MAIN10_REFERENCE.len());
+    let FrameData::Native(native) = &frames[0].data else {
+        panic!("native frame expected")
+    };
+    assert_eq!(native.kind, hwmedia::NativeKind::DmaBuf);
+    assert_eq!(native.drm_fourcc, u32::from_le_bytes(*b"P010"));
+    assert_eq!(native.dma_planes.len(), 2);
+    assert!(native.dma_planes.iter().all(|p| p.stride >= 104 * 2));
+}
+
+#[test]
+fn a_main10_stream_is_refused_by_an_8_bit_decoder_and_back() {
+    let Some(b) = backend() else { return };
+    for (stream, config) in [
+        (MAIN10, main10(OutputPreference::Cpu(PixelFormat::Nv12))),
+        (STREAM, main10(OutputPreference::Cpu(PixelFormat::P010))),
+    ] {
+        let config = VideoDecoderConfig {
+            profile: None,
+            bit_depth: if stream == MAIN10 { 8 } else { 10 },
+            ..config
+        };
+        let mut dec = b.open_video_decoder(config).unwrap();
+        let first = access_units(stream).remove(0);
+        assert!(dec.submit(first).is_ok());
+        let mut error = None;
+        while let Some(e) = dec.poll() {
+            if let Event::Error(e) = e {
+                error = Some(e.to_string());
+            }
+        }
+        let error = error.expect("a stream of the other depth must fail");
+        assert!(error.contains("bit"), "{error}");
+    }
+}
+
+#[test]
+fn main10_cpu_output_must_be_p010() {
+    let Some(b) = backend() else { return };
+    let err = b
+        .open_video_decoder(main10(OutputPreference::Cpu(PixelFormat::Nv12)))
+        .err()
+        .expect("NV12 can't carry 10 bit");
+    assert!(err.to_string().contains("P010"), "{err}");
 }

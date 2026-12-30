@@ -99,7 +99,11 @@ fn implemented(entries: Vec<crate::CodecCaps>) -> Vec<crate::CodecCaps> {
                 e.bit_depths = vec![8];
                 e.chroma_formats = vec![crate::ChromaFormat::Yuv420];
             }
-            if e.codec == Codec::Hevc {
+            if e.codec == Codec::Hevc && e.direction == Direction::Decode {
+                e.profiles.retain(|p| p.profile == 1 || p.profile == 2);
+                e.bit_depths.retain(|&d| d <= 10);
+                e.chroma_formats = vec![crate::ChromaFormat::Yuv420];
+            } else if e.codec == Codec::Hevc {
                 e.profiles.retain(|p| p.profile == 1);
                 e.bit_depths = vec![8];
                 e.chroma_formats = vec![crate::ChromaFormat::Yuv420];
@@ -295,6 +299,31 @@ mod tests {
             ]
         );
         assert_eq!(h264.chroma_formats, vec![ChromaFormat::Yuv420]);
+    }
+
+    #[test]
+    fn main10_is_offered_for_hevc_decode_only() {
+        let mut encode = decode(PROFILE_HEVC_MAIN10, RT_YUV420 | RT_YUV420_10, 4096, 4096);
+        encode.entrypoint = ENTRYPOINT_ENC_SLICE_LP;
+        let entries = implemented(build_entries(&[
+            decode(PROFILE_HEVC_MAIN, RT_YUV420, 8192, 8192),
+            decode(PROFILE_HEVC_MAIN10, RT_YUV420 | RT_YUV420_10, 8192, 8192),
+            decode(PROFILE_HEVC_MAIN12, RT_YUV420_12, 8192, 8192),
+            encode,
+        ]));
+        let hevc = |direction| {
+            entries
+                .iter()
+                .find(|e| e.codec == Codec::Hevc && e.direction == direction)
+                .unwrap()
+        };
+        let dec = hevc(Direction::Decode);
+        let profiles: Vec<u32> = dec.profiles.iter().map(|p| p.profile).collect();
+        assert_eq!(profiles, vec![1, 2]);
+        assert_eq!(dec.bit_depths, vec![8, 10]);
+        let enc = hevc(Direction::Encode);
+        assert!(enc.profiles.iter().all(|p| p.profile == 1));
+        assert_eq!(enc.bit_depths, vec![8]);
     }
 
     #[test]

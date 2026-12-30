@@ -277,7 +277,7 @@ impl HevcEncoder {
         ];
         let config = Config::new(dev, PROFILE_HEVC_MAIN, entrypoint, &mut attribs)?;
         let coded = (align16(cfg.width), align16(cfg.height));
-        let pool = SurfacePool::new(dev, coded.0, coded.1, 4)?;
+        let pool = SurfacePool::new(dev, coded.0, coded.1, 4, FOURCC_NV12)?;
         let mut ids = pool.ids();
         let ctx = Context::new(dev, &config, coded.0, coded.1, &mut ids)?;
         let input = pool.take().expect("fresh pool");

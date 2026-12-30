@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- VA-API decodes HEVC Main 10 into P010: CPU frames are `P010`, native frames are P010 DMABufs.
 - Vulkan video decode of H.264 and HEVC into wgpu, with capability reporting for the Vulkan video decode queue. AV1 decode is held back behind the `vkvideo-av1` feature.
 - Device identity on frames and in capabilities, so a caller can tell which adapter produced a frame. Apple frames say their device is unknown.
 - Measurements of the NVIDIA decode routes into wgpu.
