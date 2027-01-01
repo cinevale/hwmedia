@@ -8,7 +8,12 @@ mod frame;
 #[cfg(target_os = "linux")]
 mod gpu_guard;
 mod instance;
-#[cfg(all(target_os = "linux", any(feature = "vaapi", feature = "wgpu")))]
+#[cfg(any(
+    all(target_os = "linux", any(feature = "vaapi", feature = "wgpu")),
+    all(test, any(target_os = "macos", target_os = "ios"))
+))]
+// On Apple, only the tests use it (to check the AV1 trial records the probe writes).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod parse;
 mod present;
 

@@ -415,6 +415,11 @@ pub(crate) fn trial_description(
     bit_depth: u8,
 ) -> Option<CFRetained<CMFormatDescription>> {
     match family_of(codec) {
+        // VideoToolbox opens an AV1 session only with an av1C holding a sequence header.
+        None if *codec == Codec::Av1 => {
+            let record = crate::apple::formats::trial_av1c(width, height, bit_depth);
+            describe_plain_video(codec, width, height, Some(&record)).ok()
+        }
         None => describe_plain_video(codec, width, height, None).ok(),
         Some(family) => trial_stream(codec, width, height, profile, level, bit_depth)
             .and_then(|sets| describe_nal_video(family, &sets).ok()),
